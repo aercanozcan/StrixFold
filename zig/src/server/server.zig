@@ -210,7 +210,8 @@ pub const Server = struct {
         _ = temperature; // the request's own temperature field decides, as in the Python server
         const options = try json.newObject(cx.a);
         if (srv.config.default_sampling) |d| try merge(options, cx, try fields.parseNumbers(cx, d));
-        try merge(options, cx, try fields.parseNumbers(cx, f));
+        const request_options = try fields.parseNumbers(cx, f);
+        try merge(options, cx, request_options);
         const temp = number(options.get("temperature")) orelse 0;
         if (temp <= 0) return null;
         const seed: u64 = if (options.get("seed")) |s| seedBits(s) else api.seedFor(prompt_ids, srv.config.seed_salt +% srv.seedMix());
@@ -227,6 +228,7 @@ pub const Server = struct {
             .top_p = @floatCast(number(options.get("top_p")) orelse 1.0),
             .min_p = @floatCast(number(options.get("min_p")) orelse 0.0),
             .draft_temperature = @floatCast(number(options.get("draft_temperature")) orelse 0.0),
+            .draft_temperature_explicit = number(request_options.get("draft_temperature")) != null,
         };
     }
 

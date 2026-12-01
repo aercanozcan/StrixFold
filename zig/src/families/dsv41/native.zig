@@ -182,6 +182,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const gpu.Context, dir: []
     const round_costs = if (getenv("TF_DS_ROUND_MS")) |v| lanes_mod.parseMs(gpa, v) catch return error.BadRoundMs else null;
     defer if (round_costs) |v| gpa.free(v);
     const draft_cost = if (getenv("TF_DS_DRAFT_MS")) |v| draft_mod.scheduler_costs.parseDraft(v) catch return error.BadDraftMs else draft_mod.draft_ms;
+    const draft_noise_after = if (getenv("TF_DS_DRAFT_NOISE_AFTER")) |v| std.fmt.parseInt(u32, v, 10) catch return error.BadDraftNoiseAfter else 0;
     const mods = try modalities(o);
     const image_rows = try model.imageRowsFrom(nonEmpty(getenv("TF_DS_IMAGE_TOKENS")), gpu.backend == .hip);
     const st = try gpa.create(State);
@@ -221,6 +222,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const gpu.Context, dir: []
     });
     errdefer st.m.close();
     st.lanes = lanes_mod.Lanes.init(gpa, st.m);
+    st.lanes.draft_noise_after = draft_noise_after;
     // sf-disk: this rank's tier, reconciled with rank 1's before the server takes a request (off: nothing changes)
     try st.lanes.attachDisk();
     if (getenv("TF_DS_FIX_K")) |t| st.lanes.fix_k = std.fmt.parseInt(usize, t, 10) catch return error.BadFixK;
@@ -335,6 +337,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.BadImageRowsBudget => "TF_DS_IMAGE_ROWS_BUDGET_MIB: the rows rank 0's encoder jobs may hold together, in MiB (empty or 0: no budget)",
         error.BadRoundMs => "TF_DS_ROUND_MS: a round's cost in ms by its rows from 1, comma separated, each finite and above 0 (at most 48)",
         error.BadDraftMs => "TF_DS_DRAFT_MS: a drafter pass's cost in ms, finite and not negative",
+        error.BadDraftNoiseAfter => "TF_DS_DRAFT_NOISE_AFTER: a nonnegative generated-token count (0: off)",
         error.BadStreams => "TF_DS_STREAMS: the pool's streams, 1 .. 16",
         error.BadPool => "TF_DS_POOL: the streams' shared pool in positions, at least --context (unset: --context)",
         error.PoolNeedsHip => "TF_DS_POOL is HIP only: CUDA's rank 1 has no --pool, so unset it (the pool is --context)",

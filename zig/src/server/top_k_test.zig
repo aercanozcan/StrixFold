@@ -195,17 +195,25 @@ test "draft_temperature: the request's own, else the server's; never for a greed
     // without it anywhere: 0 (the drafts are the drafter's best tokens)
     try std.testing.expectEqual(@as(?u16, 200), (try send(&e, user ++ sampled ++ "}")).status);
     try std.testing.expectEqual(@as(f64, 0), e.sampling.?.draft_temperature);
+    try std.testing.expect(!e.sampling.?.draft_temperature_explicit);
     try std.testing.expectEqual(@as(?u16, 200), (try send(&e, user ++ sampled ++ ",\"draft_temperature\":0.75}")).status);
     try std.testing.expectEqual(@as(f64, 0.75), e.sampling.?.draft_temperature);
+    try std.testing.expect(e.sampling.?.draft_temperature_explicit);
     // the server's default (--draft-temperature) for a request without one, beside its default temperature
     const defaults = "{\"temperature\":1.0,\"top_k\":20,\"draft_temperature\":0.5}";
     try std.testing.expectEqual(@as(?u16, 200), (try sendWith(&e, user ++ "}", defaults)).status);
     try std.testing.expectEqual(@as(f64, 0.5), e.sampling.?.draft_temperature);
+    try std.testing.expect(!e.sampling.?.draft_temperature_explicit);
+    try std.testing.expectEqual(@as(?u16, 200), (try sendWith(&e, user ++ ",\"draft_temperature\":null}", defaults)).status);
+    try std.testing.expectEqual(@as(f64, 0.5), e.sampling.?.draft_temperature);
+    try std.testing.expect(!e.sampling.?.draft_temperature_explicit);
     try std.testing.expectEqual(@as(f64, 1.0), e.sampling.?.temperature);
     try std.testing.expectEqual(@as(?u16, 200), (try sendWith(&e, user ++ ",\"draft_temperature\":1}", defaults)).status);
     try std.testing.expectEqual(@as(f64, 1.0), e.sampling.?.draft_temperature);
+    try std.testing.expect(e.sampling.?.draft_temperature_explicit);
     try std.testing.expectEqual(@as(?u16, 200), (try sendWith(&e, user ++ ",\"draft_temperature\":0}", defaults)).status);
     try std.testing.expectEqual(@as(f64, 0), e.sampling.?.draft_temperature);
+    try std.testing.expect(e.sampling.?.draft_temperature_explicit);
     // a greedy request stays greedy: no sampling, so nothing to draw drafts with
     try std.testing.expectEqual(@as(?u16, 200), (try sendWith(&e, user ++ ",\"temperature\":0}", defaults)).status);
     try std.testing.expectEqual(@as(?api.Sampling, null), e.sampling);

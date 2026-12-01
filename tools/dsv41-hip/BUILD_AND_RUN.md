@@ -122,6 +122,9 @@ and every hash, `probe.json`).
   [GETTING-STARTED.md, Longer context](../../docs/GETTING-STARTED.md#longer-context).
 - **Drafts:** `DRAFTS=1` (the default) turns on DSpark drafting, which the published speeds need: on our pair the
   `bench` code prompt writes 74.5 tok/s with it and about 33 without. It gives exactly the same text as `DRAFTS=0`.
+  With a positive `DRAFT_TEMPERATURE`, set `DRAFT_NOISE_AFTER=N` (`TF_DS_DRAFT_NOISE_AFTER`) to keep inherited
+  draft passes greedy when they start in the first N generated positions. The default 0 applies the inherited
+  temperature from the first proposal. An explicit numeric API `draft_temperature` takes precedence.
 
 ## 6. Check and measure
 

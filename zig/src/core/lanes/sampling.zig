@@ -13,12 +13,36 @@ pub const Sampling = struct {
     min_p: f64 = 0.0,
     /// Drafts drawn with the verify row's noise at temperature * this (0: the drafter's best); never changes the reply.
     draft_temperature: f64 = 0.0,
+    /// A request's numeric override of the server's draft temperature.
+    draft_temperature_explicit: bool = false,
+
+    /// A pass that starts within the inherited draft temperature's warmup stays greedy.
+    pub fn draftTemperatureAt(s: Sampling, position: u64, prompt_len: u64, warmup: u32) f64 {
+        return if (!s.draft_temperature_explicit and position -| prompt_len < warmup) 0.0 else s.draft_temperature;
+    }
 
     /// ln(min_p), -inf when off.
     pub fn minLog(s: Sampling) f64 {
         return if (s.min_p > 0.0) log(s.min_p) else -std.math.inf(f64);
     }
 };
+
+test "the inherited draft temperature warms up independently of prompt length and other streams" {
+    const first: Sampling = .{ .seed = 3, .draft_temperature = 1.0 };
+    const resumed: Sampling = .{ .seed = 7, .draft_temperature = 0.6 };
+    try std.testing.expectEqual(@as(f64, 0), first.draftTemperatureAt(63, 32, 32));
+    try std.testing.expectEqual(@as(f64, 0.6), resumed.draftTemperatureAt(400032, 400000, 32));
+    try std.testing.expectEqual(@as(f64, 0), resumed.draftTemperatureAt(400031, 400000, 32));
+    try std.testing.expectEqual(@as(f64, 1), first.draftTemperatureAt(64, 32, 32));
+    try std.testing.expectEqual(@as(f64, 1), first.draftTemperatureAt(33, 32, 0));
+
+    const off: Sampling = .{ .seed = 3, .draft_temperature = 0 };
+    const explicit_on: Sampling = .{ .seed = 3, .draft_temperature = 0.75, .draft_temperature_explicit = true };
+    const explicit_off: Sampling = .{ .seed = 3, .draft_temperature = 0, .draft_temperature_explicit = true };
+    try std.testing.expectEqual(@as(f64, 0), off.draftTemperatureAt(400032, 400000, 32));
+    try std.testing.expectEqual(@as(f64, 0.75), explicit_on.draftTemperatureAt(33, 32, 32));
+    try std.testing.expectEqual(@as(f64, 0), explicit_off.draftTemperatureAt(400032, 400000, 32));
+}
 
 /// A reproducible seed from the prompt: sha256 of the ids joined by commas and "|salt", first 8 bytes, 63 bits.
 pub fn seedFor(tokens: []const u32, salt: i64) u64 {

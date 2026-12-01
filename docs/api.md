@@ -96,6 +96,11 @@ For decisions, `chat_template_kwargs` may be omitted, null, or an object contain
 | `priority` | `background` yields to foreground requests | Both |
 | `shared_messages` | Chat completions: an integer k; the end of the request's first k `messages` (system and developer messages count) is kept as a shared prompt-cache cut. Anything but an integer from 1 to one less than the message count is ignored, not refused; a prefix under 512 tokens adds nothing. See [Keeping the prompt cache](#keeping-the-prompt-cache) | Native |
 
+On the AMD two-box engine, `DRAFT_NOISE_AFTER` can delay an inherited positive draft temperature. Draft passes
+starting in the first N generated positions stay greedy for the whole pass. Omitted and null values inherit the
+server's policy. An explicit `draft_temperature` of 0 keeps proposals greedy, and a positive value applies from
+the first proposal. Every request counts its generated positions from the end of its full prompt.
+
 `n` must be 1; multiple choices receive HTTP 400.
 
 CUDA Flash Next on one GPU supports `logprobs: true` and `top_logprobs` from 0 through 20 for nonstreamed text chat

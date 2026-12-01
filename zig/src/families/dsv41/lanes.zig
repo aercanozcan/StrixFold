@@ -758,6 +758,7 @@ pub const Lanes = struct {
     built: Built = .{},
     prof: ?Profile = null,
     fix_k: ?usize = null, // a measurement (tf-dsv41-lanes --fix-k): K drafts a stream, chances 1 to K and 0 past it
+    draft_noise_after: u32 = 0,
     drawn: [ring]u32 = undefined,
     next: u64 = 0,
     snaps: std.ArrayList(*Snap) = .empty, // kept prompt states, least recently used first (made, or last resumed)
@@ -1437,7 +1438,11 @@ pub const Lanes = struct {
             slots[n] = @intCast(l.slot);
             depths[n] = @min(r.depth, block);
             asked[n] = l;
-            keys[n] = draftKey(r.stream.sampling, r.position);
+            var draw_options = r.stream.sampling;
+            if (draw_options) |*s| {
+                s.draft_temperature = s.draftTemperatureAt(r.position, r.stream.prompt_len, self.draft_noise_after);
+            }
+            keys[n] = draftKey(draw_options, r.position);
             sampled = sampled or keys[n].inv_t > 0;
             steps = @max(steps, depths[n]);
             n += 1;

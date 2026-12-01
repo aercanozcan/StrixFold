@@ -70,6 +70,9 @@ serve_load() {
   L2_PREFETCH=${L2_PREFETCH:-0} LOOP_GUARD=${LOOP_GUARD:-1} DRAFT_TEMPERATURE=${DRAFT_TEMPERATURE:-0}
   [[ $DRAFT_TEMPERATURE =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v t="$DRAFT_TEMPERATURE" 'BEGIN { exit !(t <= 100) }' \
     || die "DRAFT_TEMPERATURE must be a number from 0 (off) to 100, not $DRAFT_TEMPERATURE"
+  DRAFT_NOISE_AFTER=${DRAFT_NOISE_AFTER:-0}
+  [[ $DRAFT_NOISE_AFTER =~ ^[0-9]{1,10}$ ]] && [ "$DRAFT_NOISE_AFTER" -le 4294967295 ] ||
+    die "DRAFT_NOISE_AFTER must be a nonnegative generated-token count, not $DRAFT_NOISE_AFTER"
   DRAFT_BYPASS_AT=${DRAFT_BYPASS_AT:-0}
   [[ $DRAFT_BYPASS_AT =~ ^(0|[2-8])$ ]] || die "DRAFT_BYPASS_AT must be 0 or 2..8"
   FILL_SLICE_MS=${FILL_SLICE_MS:-0}
@@ -227,6 +230,7 @@ serve_env() {
   [ -n "${FIX_K:-}" ] && [ "$RANK" = 0 ] && SERVE_ENV+=(TF_DS_FIX_K="$FIX_K")
   [ -n "${FROZEN_TIMING:-}" ] && [ "$RANK" = 0 ] && SERVE_ENV+=(TF_LANES_FROZEN_TIMING="$FROZEN_TIMING")
   [ "$RANK" = 0 ] && SERVE_ENV+=(TF_DS_DRAFT_BYPASS_AT="$DRAFT_BYPASS_AT")
+  [ "$RANK" = 0 ] && [ "$DRAFT_NOISE_AFTER" -gt 0 ] && SERVE_ENV+=(TF_DS_DRAFT_NOISE_AFTER="$DRAFT_NOISE_AFTER")
   [ "$RANK" = 0 ] && SERVE_ENV+=(TF_FILL_SLICE_MS="$FILL_SLICE_MS")
   [ -n "${QUEUE_MAX:-}" ] && [ "$RANK" = 0 ] && SERVE_ENV+=(TF_QUEUE_MAX="$QUEUE_MAX")
   [ -n "${QUEUE_MIB:-}" ] && [ "$RANK" = 0 ] && SERVE_ENV+=(TF_QUEUE_MIB="$QUEUE_MIB")
