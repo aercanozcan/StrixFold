@@ -1,5 +1,18 @@
 # Changes in this fork
 
+## DeepSeek streaming
+
+With no custom stop strings, the server now searches new reply text and any incomplete delimiter when it streams
+reasoning and content. To measure this part of streaming on the CPU, run the same harness against each checkout's
+reader and compare the elapsed nanoseconds and output checksum.
+
+```sh
+zig run -O ReleaseSafe --dep reply -Mroot=tools/dsv41-hip/bench_stream_reader.zig \
+  -Mreply=zig/src/server/reply_dsv41.zig -- 8192 1 mixed
+```
+
+## Original fork
+
 This fork starts from Bertholomus AI's DeepSeek-V4.1 fork of TensorFold at commit 3ff3b2ac (18 Oct 2026). Every change
 below is ours, made between 18 October and 13 November 2026 and released under Apache-2.0 as upstream, except one Linux
 kernel module in `tools/m5-usb4/`, which is GPL-2.0. Upstream's LICENSE, LICENSES/ and THIRD_PARTY_NOTICES.md are

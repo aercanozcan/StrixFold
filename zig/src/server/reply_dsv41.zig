@@ -137,25 +137,58 @@ fn param(s: []const u8) ?struct { name: []const u8, string: bool, value: []const
     return .{ .name = r[0..at], .string = is_true, .value = value };
 }
 
+pub const Visible = struct { reasoning: []const u8, content: []const u8 };
+
+/// Reads the visible part of a growing reply, keeping the offsets where new markers can still start.
+pub const Stream = struct {
+    reasoning_end: usize = 0,
+    content_start: ?usize = null,
+    content_end: usize = 0,
+    calls_started: bool = false,
+
+    /// `text` must extend the previous input, and `thinking` must stay the same for this stream.
+    pub fn shown(s: *Stream, text: []const u8, thinking: bool) Visible {
+        if (s.calls_started) return s.visible(text);
+        if (s.content_start == null) {
+            if (thinking) {
+                const start = s.reasoning_end;
+                const r = readUntil(text[start..], 0, &.{ think_end, calls_start });
+                s.reasoning_end += r.content.len;
+                const stop = r.stop orelse {
+                    s.reasoning_end -= @max(reply_text.partialTag(r.content, think_end), reply_text.partialTag(r.content, calls_start));
+                    return s.visible(text);
+                };
+                if (stop == 1) {
+                    s.calls_started = true;
+                    return s.visible(text);
+                }
+                s.content_end = start + r.next;
+                s.content_start = s.content_end;
+            } else {
+                s.content_start = 0;
+            }
+        }
+        const c = readUntil(text[s.content_end..], 0, &.{calls_start});
+        s.content_end += c.content.len;
+        if (c.stop != null) {
+            s.calls_started = true;
+        } else {
+            s.content_end -= reply_text.partialTag(c.content, calls_start);
+        }
+        return s.visible(text);
+    }
+
+    fn visible(s: *const Stream, text: []const u8) Visible {
+        const content = if (s.content_start) |start| text[start..s.content_end] else "";
+        return .{ .reasoning = text[0..s.reasoning_end], .content = content };
+    }
+};
+
 /// What a streamed reply may show of `text` so far: the reasoning and content no later text changes (an end that
 /// could still begin </think> or the calls block held back).
-pub fn shown(text: []const u8, thinking: bool) struct { reasoning: []const u8, content: []const u8 } {
-    var at: usize = 0;
-    var reasoning: []const u8 = "";
-    if (thinking) {
-        const r = readUntil(text, 0, &.{ think_end, calls_start });
-        if (r.stop == null) {
-            const held = @max(reply_text.partialTag(text, think_end), reply_text.partialTag(text, calls_start));
-            return .{ .reasoning = text[0 .. text.len - held], .content = "" };
-        }
-        reasoning = r.content;
-        if (r.stop.? == 1) return .{ .reasoning = reasoning, .content = "" };
-        at = r.next;
-    }
-    const rest = text[at..];
-    const c = readUntil(rest, 0, &.{calls_start});
-    if (c.stop != null) return .{ .reasoning = reasoning, .content = c.content };
-    return .{ .reasoning = reasoning, .content = rest[0 .. rest.len - reply_text.partialTag(rest, calls_start)] };
+pub fn shown(text: []const u8, thinking: bool) Visible {
+    var stream: Stream = .{};
+    return stream.shown(text, thinking);
 }
 
 /// The calls as OpenAI tool calls, each with a fresh id.
@@ -253,4 +286,8 @@ test "a streamed reply shows a prefix of the final reading at every cut" {
     try std.testing.expectEqualStrings("answer", shown("answer\n\n<", false).content);
     try std.testing.expectEqualStrings("answer\n\nmore", shown("answer\n\nmore", false).content);
     try std.testing.expectEqualStrings("almost", shown("almost</th", true).reasoning);
+}
+
+test {
+    _ = @import("reply_dsv41_stream_test.zig");
 }

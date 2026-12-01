@@ -370,6 +370,7 @@ const Generation = struct {
     collected: std.ArrayList(u32) = .empty,
     token_ids: bool = false, // the request asked for its ids back (Input.token_ids)
     visible: reply_text.Incremental = .{},
+    dsv41_stream: reply_dsv41.Stream = .{},
     hidden: std.ArrayList(u8) = .empty, // reused for the answer without its call blocks
     streamed: Shown = .{}, // what content streamed, kept apart from the decode buffer that grows under slices
     streamed_reasoning: Shown = .{},
@@ -436,9 +437,10 @@ const Generation = struct {
         if (g.visible.pending()) return; // a character still split across tokens
         if (g.srv.dialect == .deepseek_v41) {
             // the official reading's prefix: reasoning and content, the calls only when the reply ends (finish)
-            const v = reply_dsv41.shown(text, g.thinking);
-            try g.showUpTo(sink, &g.streamed_reasoning, v.reasoning, "reasoning_content");
-            return g.showUpTo(sink, &g.streamed, v.content, null);
+            const stable = g.stops.strings.len == 0; // overlapping custom stops can shorten the visible prefix
+            const v = if (stable) g.dsv41_stream.shown(text, g.thinking) else reply_dsv41.shown(text, g.thinking);
+            try g.showUpTo(sink, &g.streamed_reasoning, v.reasoning, "reasoning_content", stable);
+            return g.showUpTo(sink, &g.streamed, v.content, null, stable);
         }
         var answer = text;
         if (g.thinking) {
@@ -466,8 +468,8 @@ const Generation = struct {
     }
 
     /// Streams what `now` adds to what `shown` sent (a content string, or a `key` delta).
-    fn showUpTo(g: *Generation, sink: Sink, shown: *Shown, now: []const u8, key: ?[]const u8) Failure!void {
-        const piece = shown.after(now, false);
+    fn showUpTo(g: *Generation, sink: Sink, shown: *Shown, now: []const u8, key: ?[]const u8, stable: bool) Failure!void {
+        const piece = shown.after(now, stable);
         if (piece.len == 0) return;
         try shown.set(g.a, now, piece);
         try g.emit(sink, if (key) |k| try deltaOf(g.a, k, piece) else .{ .string = piece });
@@ -576,8 +578,8 @@ const Generation = struct {
             reasoning = if (p.reasoning.len > 0) p.reasoning else null;
             calls = try reply_dsv41.openai(a, p.calls);
             if (g.sink) |sink| {
-                try g.showUpTo(sink, &g.streamed_reasoning, p.reasoning, "reasoning_content");
-                try g.showUpTo(sink, &g.streamed, p.content, null);
+                try g.showUpTo(sink, &g.streamed_reasoning, p.reasoning, "reasoning_content", false);
+                try g.showUpTo(sink, &g.streamed, p.content, null, false);
             }
         } else if (g.thinking) {
             const split = try reply_text.splitThinking(a, text, true, g.srv.markers);
