@@ -23,6 +23,7 @@ pub const rows_rows_d = 32; // work list rows of grouped_rows: 16 * PROMPT_TILES
 pub const act_f32 = 1; // ACT_F32
 pub const prep_threads = 256; // experts.cu PREP_THREADS
 pub const decode_stages = 3; // DECODE_STAGES: each warp's ring of trellis copies in grouped_cp_kernel (its S)
+pub const tp2_masks = [_]u32{ (1 << 4) | (1 << 8), (1 << 6) | (1 << 8), (1 << 6) | (1 << 10) };
 
 /// A K2 range's template: (8, 8), (2, 10) or (2, 16), as every grouped launcher picks it.
 pub fn range(lo: u32, hi: u32) usize {
@@ -62,6 +63,7 @@ pub const Kernels = struct {
     mma: [3]?gpu.Function = @splat(null), // grouped_mma_kernel<CB, LO, HI, FOLD true, KB 4> by range()
     rows: [3]?gpu.Function = @splat(null), // grouped_rows_kernel<CB, 8, 4, 1, LO, HI, 2, FOLD false> by range()
     cp: [3][2]?gpu.Function = @splat(@splat(null)), // grouped_cp_kernel<CB, 8, 4, 3, LO, HI, EPI> by range(), EPI - 1
+    tp2_cp: [tp2_masks.len][2]?gpu.Function = @splat(@splat(null)), // fixed TP2 geometry, indexed by exact K2 mask
     /// The AMD kit's prompt experts (exl3.pf_experts.*, hip_load.zig); null in a CUDA build or a kit without them.
     pf: ?Pf = null,
     /// The functions are the AMD kit's (hip_load.zig): unload leaves its modules alone.
@@ -492,12 +494,54 @@ pub const DecodeLaunch = struct {
 /// before_down nothing waits before down. Three launches on `s`: decode_prep plain, gate / up and down as programmatic
 /// dependents.
 pub fn decode(k: *const Kernels, s: gpu.Stream, ex: weights.Experts, sc: DecodeScratch, x: u64, x_stride: usize, pick: u64, wts: u64, out: u64, r: usize, limit: f32) !void {
+    try decodeWith(k, s, ex, sc, x, x_stride, pick, wts, out, r, limit, null);
+}
+
+fn tp2Indices(ex: weights.Experts, sc: DecodeScratch, r: usize) ?[2]usize {
+    if (r == 0 or r > 16 or r > sc.rows or sc.slots != 7 or ex.dims != 5120 or ex.width != 1152 or ex.count != 385) return null;
+    if (ex.down_k != 1152 or ex.down_n != 5120) return null;
+    const masks = ex.k2_masks orelse return null;
+    const gu = std.mem.indexOfScalar(u32, &tp2_masks, masks[0]) orelse return null;
+    const dn = std.mem.indexOfScalar(u32, &tp2_masks, masks[1]) orelse return null;
+    return .{ gu, dn };
+}
+
+fn tp2Lds(mask: u32, rows: usize) u32 {
+    std.debug.assert(rows >= 1 and rows <= 16 and std.mem.indexOfScalar(u32, &tp2_masks, mask) != null);
+    const hi: usize = 31 - @as(usize, @clz(mask));
+    const reduction_rows: usize = @min(rows, 8);
+    const reduction_words: usize = @as(usize, reduction_rows) * 128;
+    const stage_words: usize = @as(usize, 8 * 4) * hi + 128;
+    const words: usize = @max(reduction_words, stage_words);
+    return @intCast(4 * words * @sizeOf(u32));
+}
+
+const Tp2Kernels = struct { funcs: [2]gpu.Function, shared: [2]u32 };
+
+/// A fixed TP2 specialization where both stages are available and the loader proved their exact K2 masks.
+pub fn tp2Kernels(k: *const Kernels, ex: weights.Experts, sc: DecodeScratch, r: usize) ?Tp2Kernels {
+    const idx = tp2Indices(ex, sc, r) orelse return null;
+    return .{
+        .funcs = .{ k.tp2_cp[idx[0]][0] orelse return null, k.tp2_cp[idx[1]][1] orelse return null },
+        .shared = .{ tp2Lds(tp2_masks[idx[0]], r), tp2Lds(tp2_masks[idx[1]], r) },
+    };
+}
+
+pub fn decodeTp2(k: *const Kernels, s: gpu.Stream, ex: weights.Experts, sc: DecodeScratch, x: u64, x_stride: usize, pick: u64, wts: u64, out: u64, r: usize, limit: f32) !void {
+    try decodeWith(k, s, ex, sc, x, x_stride, pick, wts, out, r, limit, tp2Kernels(k, ex, sc, r));
+}
+
+fn decodeWith(k: *const Kernels, s: gpu.Stream, ex: weights.Experts, sc: DecodeScratch, x: u64, x_stride: usize, pick: u64, wts: u64, out: u64, r: usize, limit: f32, cp: ?Tp2Kernels) !void {
     var ls = try decodeLaunches(ex, sc, x, x_stride, pick, wts, out, r, limit);
+    if (cp) |special| {
+        ls[1].cfg.shared = special.shared[0];
+        ls[2].cfg.shared = special.shared[1];
+    }
     var fs: [3]gpu.Function = undefined;
     for (&ls, &fs) |*l, *f| f.* = switch (l.kernel) {
         .prep => k.decode_prep,
-        .gate_up => k.cp[l.range][0] orelse return error.MissingKernel,
-        .down => k.cp[l.range][1] orelse return error.MissingKernel,
+        .gate_up => if (cp) |special| special.funcs[0] else k.cp[l.range][0] orelse return error.MissingKernel,
+        .down => if (cp) |special| special.funcs[1] else k.cp[l.range][1] orelse return error.MissingKernel,
     };
     for (&ls, fs) |*l, f| try gpu.launch.launch(f, l.cfg, s, &l.args);
 }
@@ -569,6 +613,39 @@ test "template arguments of the served experts kernels" {
     try std.testing.expectEqualSlices(i64, &.{ 2, 8, 4, 1, 8, 8, 2, 0 }, &t8);
     try std.testing.expect(!templateArgs("ILi2ELi8EEEv", &t5));
     try std.testing.expect(!templateArgs("v", &t5));
+}
+
+test "the TP2 expert selector admits exact packed shapes and bounds aliased LDS" {
+    var ex = std.mem.zeroes(weights.Experts);
+    ex.count = 385;
+    ex.dims = 5120;
+    ex.width = 1152;
+    ex.down_k = 1152;
+    ex.down_n = 5120;
+    ex.k2_masks = .{ tp2_masks[0], tp2_masks[2] };
+    var sc = std.mem.zeroes(DecodeScratch);
+    sc.rows = 64;
+    sc.slots = 7;
+    const want = [2]usize{ 0, 2 };
+    for ([_]usize{ 1, 4, 6, 12, 16 }) |r| try std.testing.expectEqual(want, tp2Indices(ex, sc, r).?);
+    for ([_]usize{ 0, 17, 64 }) |r| try std.testing.expectEqual(null, tp2Indices(ex, sc, r));
+    const row_counts = [_]usize{ 1, 4, 6, 12, 16 };
+    const lds_sizes = [_]u32{ 7168, 8192, 12288, 16384, 16384 };
+    for (row_counts, lds_sizes) |r, size| try std.testing.expectEqual(size, tp2Lds(tp2_masks[2], r));
+    try std.testing.expectEqual(@as(u32, 6144), tp2Lds(tp2_masks[0], 1));
+    ex.k2_masks = null;
+    try std.testing.expectEqual(null, tp2Indices(ex, sc, 4));
+    ex.k2_masks = .{ tp2_masks[0], 0x1100 };
+    try std.testing.expectEqual(null, tp2Indices(ex, sc, 4));
+    ex.k2_masks = .{ tp2_masks[0], tp2_masks[2] };
+    ex.down_k = 576;
+    try std.testing.expectEqual(null, tp2Indices(ex, sc, 4));
+    ex.down_k = 1152;
+    ex.count = 129;
+    try std.testing.expectEqual(null, tp2Indices(ex, sc, 4));
+    ex.count = 385;
+    sc.slots = 4;
+    try std.testing.expectEqual(null, tp2Indices(ex, sc, 4));
 }
 
 test "a TP2 DeepSeek-V4.1 rank's prompt experts: settings, lists and ranges" {

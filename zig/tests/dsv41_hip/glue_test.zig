@@ -1046,6 +1046,12 @@ fn exl3Bindings(r: *Receipt, e: *const Env) !void {
     try r.expect(missing == 0, "exl3 specializations missing: {d}", .{missing});
 }
 
+fn exl3Tp2Exact(r: *Receipt, e: *const Env) !void {
+    const cases = try @import("moe_exact.zig").compare(e.gpa, e.d, e.s, e.kit);
+    try r.expect(cases == 112, "unexpected TP2 fixture count {d}", .{cases});
+    r.note("{d} cases with identical FP16 activations and FP32 expert outputs, slot guards, reset counters and matching epochs", .{cases});
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const gpa = init.arena.allocator(); // everything here lives until exit
     const io = init.io;
@@ -1091,6 +1097,12 @@ pub fn main(init: std.process.Init) !u8 {
     try r.run("clock", clock, &env);
     try r.run("hipblas_fp64", hipblas, &env);
     try r.run("exl3_bindings", exl3Bindings, &env);
+    for (kit.entries) |entry| {
+        if (std.mem.eql(u8, entry.k.id, "exl3.experts.grouped_cp_tp2")) {
+            try r.run("exl3_tp2_exact", exl3Tp2Exact, &env);
+            break;
+        }
+    }
     for (crosses.items) |spec| {
         const eq = std.mem.indexOfScalar(u8, spec, '=') orelse return error.BadCross; // --cross LABEL=DIR
         const cx: Cross = .{ .e = &env, .io = io, .label = spec[0..eq], .dir = spec[eq + 1 ..] };

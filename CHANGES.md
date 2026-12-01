@@ -38,6 +38,11 @@ unchanged; NOTICE gains one section at its end.
 
 The exact diff against upstream is `git diff 3ff3b2ac..main`.
 
+## Optional TP2 decode expert specialization
+
+`MOE_TP2=1` enables the grouped HIP expert kernels for their supported two-rank shapes and packed weight formats.
+The default is 0. The specialized kernels reuse the same split, reduction and combination order as the general path.
+
 ## Ported from upstream TensorFold
 
 Fixes and features taken from [TensorFold](https://github.com/ashhart/TensorFold) (ashhart) and from

@@ -122,6 +122,11 @@ and every hash, `probe.json`).
   [GETTING-STARTED.md, Longer context](../../docs/GETTING-STARTED.md#longer-context).
 - **Drafts:** `DRAFTS=1` (the default) turns on DSpark drafting, which the published speeds need: on our pair the
   `bench` code prompt writes 74.5 tok/s with it and about 33 without. It gives exactly the same text as `DRAFTS=0`.
+- **Grouped HIP experts during decode.** Build and deploy the matching `native-hip` binaries and kernel kit, then set
+  `MOE_TP2=1` in both ranks' `serve.conf`. Direct native launches use `TF_DS_MOE_TP2=1` in both environments. This opts
+  in to eight-row shared-memory tiles for supported two-rank EXL3 decode windows of 1–16 rows. The engine selects the
+  general kernels when the shape, weight format, or kernel kit lacks a matching specialization. Omit the setting or
+  set it to `0` and restart both ranks to disable it. Chat request fields are unchanged.
 
 ## 6. Check and measure
 
@@ -138,6 +143,10 @@ The served suite (`qual/serve_qual.py`) exercises the endpoint with streaming, s
 input, tools (`tool_choice` "auto"), seeded sampling and `return_token_ids`. Each two-box run takes node0's GPU lock,
 then node1's (or neither), holds them for that run only and releases them on every exit path. Results land in
 `~/tfp/qual/out/`.
+
+The GPU suite (`zig build dsv41-hip-gpu-test`, then `tools/dsv41-hip/run_gpu_tests.sh`) reports `exl3_tp2_exact` for kits
+containing the specialization. It compares activation and output bytes against the general kernels across decode
+widths on both sides of the eight-row boundary, in eager execution and in repeated graph replay.
 
 Timed runs can open quiet windows on both boxes: set `QUIET_BIN` to a program of yours that takes `on TAG` / `off TAG`
 and holds other work on that box meanwhile (the default `~/bin/halo-quiet` is skipped where it isn't installed). The
