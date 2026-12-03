@@ -376,6 +376,14 @@ pub fn exl3Experts(kit: *const gpu.Kit) !exl3_experts.Kernels {
     for (kit.entries, 0..) |*e, i| {
         const grouped = std.mem.startsWith(u8, e.k.id, "exl3.experts.grouped_");
         if (!grouped or try specValue(e, "cb", 2) != exl3_linear.codebook_mul1) continue;
+        if (std.mem.eql(u8, e.k.id, "exl3.experts.grouped_cp_tp2")) {
+            const mask: u32 = @intCast(try specValue(e, "mask", 2047));
+            const slot = std.mem.indexOfScalar(u32, &exl3_experts.tp2_masks, mask) orelse return error.KitManifest;
+            const epi = try specValue(e, "epi", 2);
+            if (epi < 1 or k.tp2_cp[slot][epi - 1] != null) return error.KitManifest;
+            k.tp2_cp[slot][epi - 1] = try bindAt(kit, i, "exl3.experts.grouped_cp_tp2", p.GroupedCp);
+            continue;
+        }
         const r = exl3_experts.range(@intCast(try specValue(e, "lo", 16)), @intCast(try specValue(e, "hi", 16)));
         if (std.mem.eql(u8, e.k.id, "exl3.experts.grouped_mma")) {
             k.mma[r] = try bindAt(kit, i, "exl3.experts.grouped_mma", p.GroupedMma);

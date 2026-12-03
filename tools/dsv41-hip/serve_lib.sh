@@ -73,6 +73,8 @@ serve_load() {
   DRAFT_NOISE_AFTER=${DRAFT_NOISE_AFTER:-0}
   [[ $DRAFT_NOISE_AFTER =~ ^[0-9]{1,10}$ ]] && [ "$DRAFT_NOISE_AFTER" -le 4294967295 ] ||
     die "DRAFT_NOISE_AFTER must be a nonnegative generated-token count, not $DRAFT_NOISE_AFTER"
+  MOE_TP2=${MOE_TP2:-0}
+  case "$MOE_TP2" in 0|1) ;; *) die "MOE_TP2 must be 0 or 1";; esac
   DRAFT_BYPASS_AT=${DRAFT_BYPASS_AT:-0}
   [[ $DRAFT_BYPASS_AT =~ ^(0|[2-8])$ ]] || die "DRAFT_BYPASS_AT must be 0 or 2..8"
   FILL_SLICE_MS=${FILL_SLICE_MS:-0}
@@ -231,6 +233,7 @@ serve_env() {
   [ -n "${FROZEN_TIMING:-}" ] && [ "$RANK" = 0 ] && SERVE_ENV+=(TF_LANES_FROZEN_TIMING="$FROZEN_TIMING")
   [ "$RANK" = 0 ] && SERVE_ENV+=(TF_DS_DRAFT_BYPASS_AT="$DRAFT_BYPASS_AT")
   [ "$RANK" = 0 ] && [ "$DRAFT_NOISE_AFTER" -gt 0 ] && SERVE_ENV+=(TF_DS_DRAFT_NOISE_AFTER="$DRAFT_NOISE_AFTER")
+  [ "$MOE_TP2" = 1 ] && SERVE_ENV+=(TF_DS_MOE_TP2=1)
   [ "$RANK" = 0 ] && SERVE_ENV+=(TF_FILL_SLICE_MS="$FILL_SLICE_MS")
   [ -n "${QUEUE_MAX:-}" ] && [ "$RANK" = 0 ] && SERVE_ENV+=(TF_QUEUE_MAX="$QUEUE_MAX")
   [ -n "${QUEUE_MIB:-}" ] && [ "$RANK" = 0 ] && SERVE_ENV+=(TF_QUEUE_MIB="$QUEUE_MIB")

@@ -1648,18 +1648,26 @@ __device__ __forceinline__ void grouped_rows_body(const __half* X0, const __half
 // one split): waits for its expert's ready == epoch, writes its rows' per-slot outputs (H, * svh_d) to y, and the
 // program completing a (row, column block) adds the row's slots with wts in slot order into out. Counters are reset by
 // their last program.
-template <int LO, int HI, int EPI>
+template <int LO, int HI, int EPI, uint32_t MASK = 0>
 __device__ __forceinline__ void grouped_cp_body(const __half* X0, const __half* X1, const int64_t* TP0, const int64_t* TP1,
                                                 const int32_t* K2_0, const int32_t* K2_1, const int32_t* uids,
                                                 const int32_t* ucount, const int32_t* members, float* Z, int K, int N, int P,
                                                 int SK, int maxm, int slots, const tf_ds_exl3_decode_epi& ep) {
-    constexpr int W = 4, RR = 8;
-    __shared__ __attribute__((aligned(16))) uint32_t stage[W][8 * 4 * HI];
-    __shared__ __attribute__((aligned(16))) float red[W][RR][128];
+    constexpr int W = 4, RR = 8, stage_words = 8 * 4 * HI;
+    constexpr bool tp2 = MASK != 0;
+    __shared__ __attribute__((aligned(16))) uint32_t stage[tp2 ? 1 : W][tp2 ? 1 : stage_words];
+    __shared__ __attribute__((aligned(16))) float red[tp2 ? 1 : W][tp2 ? 1 : RR][128];
+    extern __shared__ __attribute__((aligned(16))) unsigned char tp2_lds[];
     __shared__ int rows_sh[16];
     __shared__ int last_sh;
-    const int MT = (maxm + 15) / 16;
-    const int NY = gridDim.y, NZ = gridDim.z;
+    if constexpr (tp2) {
+        K = EPI == 1 ? 5120 : 1152;
+        N = EPI == 1 ? 1152 : 5120;
+        SK = EPI == 1 ? 4 : 1;
+        slots = 7;
+    }
+    const int MT = tp2 ? 1 : (maxm + 15) / 16;
+    const int NY = tp2 ? N / 128 : gridDim.y, NZ = tp2 ? (EPI == 1 ? 8 : 1) : gridDim.z;
     const int lin = blockIdx.x + gridDim.x * (blockIdx.y + NY * blockIdx.z);
     const int ur = lin / (NY * NZ), rem = lin % (NY * NZ);
     const int nu = ucount[0];
@@ -1675,13 +1683,21 @@ __device__ __forceinline__ void grouped_cp_body(const __half* X0, const __half* 
     const int wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int KT = K >> 4, NTILES = N >> 4;
     const int* pick = reinterpret_cast<const int*>(ep.pick);
+    // Each wave's staging and reduction occupy the same memory on opposite sides of the workgroup barrier.
+    const int stride = tp2 ? max(min(maxm, RR) * 128, stage_words + 128) : RR * 128;
+    auto* staging = tp2 ? reinterpret_cast<uint32_t*>(tp2_lds) + wave * stride : stage[wave];
+    auto* xstage = tp2 ? reinterpret_cast<uint4*>(staging + stage_words) : reinterpret_cast<uint4*>(red[wave][0]);
+    auto partial = [&](int w, int r, int col) -> float& {
+        if constexpr (tp2) return reinterpret_cast<float*>(tp2_lds)[w * stride + r * 128 + col];
+        else return red[w][r][col];
+    };
 
     if (threadIdx.x < 16) {
         const int m = mtile * 16 + threadIdx.x;
         rows_sh[threadIdx.x] = member_p(m < maxm ? members[u * maxm + m] : -1, slots);
     }
     int cu = 0;                                             // EPI 1: the expert's member count (members are a prefix)
-    if constexpr (EPI == 1) cu = __syncthreads_count(threadIdx.x < maxm && members[u * maxm + threadIdx.x] >= 0);
+    if constexpr (EPI == 1 && !tp2) cu = __syncthreads_count(threadIdx.x < maxm && members[u * maxm + threadIdx.x] >= 0);
     else __syncthreads();
     if (rows_sh[0] < 0) return;                             // members come first, so this tile is empty
     if constexpr (EPI == 2) {
@@ -1695,6 +1711,7 @@ __device__ __forceinline__ void grouped_cp_body(const __half* X0, const __half* 
     // the tile's member rows (a prefix), each in the 1-row order: a row's outputs do not depend on who shares its expert;
     // the rows' staging is the wave's first 128 floats of red, free until the reduction (its barrier)
     const int nrows = __builtin_popcount((uint32_t)__ballot(lane < 16 && rows_sh[lane & 15] >= 0));
+    if constexpr (EPI == 1 && tp2) cu = nrows;
     const int ra = rows_sh[min(lane >> 1, nrows - 1)];
     const int per_split = KT / SK, per_warp = per_split / W;
     const int kt0 = split * per_split + wave * per_warp;
@@ -1703,28 +1720,43 @@ __device__ __forceinline__ void grouped_cp_body(const __half* X0, const __half* 
 #pragma unroll
     for (int t = 0; t < 8; ++t) acc[t] = (f32x8){0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
 #define TF_DS_EXL3_CP(K2_)                                                                                              \
-    if (nrows == 1) strip_tiles_1row<K2_>(T + (size_t)nt0 * (4 * K2_), (int64_t)NTILES * (4 * K2_), kt0, per_warp, X + (size_t)rows_sh[0] * K, stage[wave], lane, acc); \
-    else strip_tiles_rows<K2_>(T + (size_t)nt0 * (4 * K2_), (int64_t)NTILES * (4 * K2_), kt0, per_warp, X + (size_t)ra * K, nrows, stage[wave], reinterpret_cast<uint4*>(&red[wave][0][0]), lane, acc)
-    TF_DS_EXL3_K2_SWITCH(k2, LO, HI, TF_DS_EXL3_CP)
+    if (nrows == 1) strip_tiles_1row<K2_>(T + (size_t)nt0 * (4 * K2_), (int64_t)NTILES * (4 * K2_), kt0, per_warp, X + (size_t)rows_sh[0] * K, staging, lane, acc); \
+    else strip_tiles_rows<K2_>(T + (size_t)nt0 * (4 * K2_), (int64_t)NTILES * (4 * K2_), kt0, per_warp, X + (size_t)ra * K, nrows, staging, xstage, lane, acc)
+    if constexpr (tp2) {
+#define TF_DS_EXL3_CP_CASE(K2_) case K2_: { if constexpr (MASK & (1u << K2_)) { TF_DS_EXL3_CP(K2_); } else __builtin_trap(); break; }
+        switch (k2) {
+            TF_DS_EXL3_CP_CASE(4)
+            TF_DS_EXL3_CP_CASE(6)
+            TF_DS_EXL3_CP_CASE(8)
+            TF_DS_EXL3_CP_CASE(10)
+            default: __builtin_trap();
+        }
+#undef TF_DS_EXL3_CP_CASE
+    } else {
+        TF_DS_EXL3_K2_SWITCH(k2, LO, HI, TF_DS_EXL3_CP)
+    }
 #undef TF_DS_EXL3_CP
 
 #pragma unroll
     for (int hp = 0; hp < 2; ++hp) {
         if (hp > 0 && rows_sh[8] < 0) break;
-        __syncthreads();                                    // red is reused by the second half
+        __syncthreads(); // each wave has finished staging the strip, or reading the preceding half's partials
 #pragma unroll
         for (int t = 0; t < 8; ++t)
 #pragma unroll
-            for (int i = 0; i < 4; ++i) red[wave][2 * i + (lane >> 4)][t * 16 + (lane & 15)] = acc[t][4 * hp + i];
+            for (int i = 0; i < 4; ++i) {
+                const int r = 2 * i + (lane >> 4);
+                if (!tp2 || r + RR * hp < nrows) partial(wave, r, t * 16 + (lane & 15)) = acc[t][4 * hp + i];
+            }
         __syncthreads();
         if constexpr (EPI != 2) {
             for (int idx = threadIdx.x; idx < RR * 128; idx += W * 32) {
                 const int row = idx >> 7, col = idx & 127;
                 const int r = rows_sh[row + RR * hp];
                 if (r < 0) continue;
-                float s = red[0][row][col];
+                float s = partial(0, row, col);
 #pragma unroll
-                for (int w = 1; w < W; ++w) s += red[w][row][col];
+                for (int w = 1; w < W; ++w) s += partial(w, row, col);
                 Z[(((size_t)mat * SK + split) * P + r) * N + nt0 * 16 + col] = s;
             }
         } else {
@@ -1738,9 +1770,9 @@ __device__ __forceinline__ void grouped_cp_body(const __half* X0, const __half* 
                 float v[4];
 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
-                    float s = red[0][row][4 * lane + j];
+                    float s = partial(0, row, 4 * lane + j);
 #pragma unroll
-                    for (int w = 1; w < W; ++w) s += red[w][row][4 * lane + j];
+                    for (int w = 1; w < W; ++w) s += partial(w, row, 4 * lane + j);
                     v[j] = s;
                 }
                 fwht128(v, lane);
@@ -1788,7 +1820,7 @@ __device__ __forceinline__ void grouped_cp_body(const __half* X0, const __half* 
         __threadfence();
         __syncthreads();
         if (threadIdx.x == 0) {
-            const int target = (NZ / MT) * ((cu + 15) / 16);      // mats x splits programs a live member tile
+            const int target = tp2 ? NZ : (NZ / MT) * ((cu + 15) / 16); // mats x splits programs a live member tile
             int* c = reinterpret_cast<int*>(ep.cnt) + u * NY + by;
             const int before = atomicAdd(c, 1);
             last_sh = before == target - 1;
@@ -1860,6 +1892,21 @@ TF_DS_EXL3_GROUPED(8, 8)
 TF_DS_EXL3_GROUPED(2, 10)
 TF_DS_EXL3_GROUPED(2, 16)   // the MTP blocks' sets: routed K2 8 with the K2 12 shared expert
 #undef TF_DS_EXL3_GROUPED
+
+// TP2 decode uses the same arguments and arithmetic as grouped_cp, with one member tile and a narrower K2 set.
+#define TF_DS_EXL3_TP2(LO_, HI_, EPI_)                                                                                 \
+    extern "C" __global__ void __launch_bounds__(128) tf_ds_exl3_experts_grouped_cp_tp2_k##LO_##_##HI_##_epi##EPI_(     \
+        TF_DS_EXL3_GROUPED_ARGS, int32_t SK, int32_t maxm, int32_t slots, tf_ds_exl3_decode_epi ep) {                   \
+        grouped_cp_body<LO_, HI_, EPI_, (1u << LO_) | (1u << HI_)>(                                                   \
+            X0, X1, TP0, TP1, K2_0, K2_1, uids, ucount, members, Z, K, N, P, SK, maxm, slots, ep);                   \
+    }
+TF_DS_EXL3_TP2(4, 8, 1)
+TF_DS_EXL3_TP2(4, 8, 2)
+TF_DS_EXL3_TP2(6, 8, 1)
+TF_DS_EXL3_TP2(6, 8, 2)
+TF_DS_EXL3_TP2(6, 10, 1)
+TF_DS_EXL3_TP2(6, 10, 2)
+#undef TF_DS_EXL3_TP2
 #undef TF_DS_EXL3_GROUPED_ARGS
 
 // ==== exl3.l2_prefetch: the next kernels' weights into gfx1151's memory-side cache (ops.zig l2Prefetch) ===========

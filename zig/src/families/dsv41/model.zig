@@ -107,6 +107,20 @@ test "TF_DS_IMAGE_TOKENS: 4096 unless set, 1024 .. 65536, and only on HIP" {
     try std.testing.expectError(error.ImageTokensNeedHip, imageRowsFrom("32768", false));
 }
 
+fn moeTp2Option(raw: ?[*:0]const u8) bool {
+    return if (raw) |value| std.mem.eql(u8, std.mem.span(value), "1") else false;
+}
+
+test "MoE specialization enables only for one and returns to off on omit or zero" {
+    try std.testing.expect(!moeTp2Option(null));
+    try std.testing.expect(moeTp2Option("1"));
+    try std.testing.expect(!moeTp2Option("0"));
+    try std.testing.expect(moeTp2Option("1"));
+    try std.testing.expect(!moeTp2Option(null));
+    try std.testing.expect(!moeTp2Option(""));
+    try std.testing.expect(!moeTp2Option("2"));
+}
+
 pub const Options = struct {
     model_dir: []const u8, // config.json
     cache_dir: []const u8, // the lane's per-rank weight file (TF_DS_RANK_CACHE)
@@ -526,6 +540,7 @@ pub const Model = struct {
             try gpu.fill8Async(d, m.stream.handle, r.*, 0, m.streams * m.eng.ringBytes());
         }
         m.rd = try round.Round.init(&m.eng, &m.arena, a, m.context_cap); // buckets to the context
+        m.rd.moe_tp2 = gpu.backend == .hip and moeTp2Option(std.c.getenv("TF_DS_MOE_TP2"));
         m.amax = try m.arena.take(round.max_rows * 4);
         if (o.graphs) {
             m.graphs = round.Graphs.init(gpa);
